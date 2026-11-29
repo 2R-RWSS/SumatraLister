@@ -15,23 +15,39 @@ Package contents: `SumatraLister.cpp` (the plugin, single file), `SumatraLister.
 
 ## Compatibility — read this first
 
-This plugin works by launching `SumatraPDF.exe -plugin <window handle> <file>`, which makes Sumatra
-create its window *inside* a window the plugin provides. **That option is not listed in SumatraPDF's
-current command-line reference** (re-read in November 2026; its pages describe the 3.7 pre-release, while
-the stable release was 3.6.1), and the same page says Sumatra treats anything it doesn't recognise as an
-option as a file name. What is publicly known:
+This plugin works by launching `SumatraPDF.exe -plugin <window handle> <file>`, which makes Sumatra create
+its window *inside* a window the plugin provides. **That option is missing from SumatraPDF's user-facing
+command-line reference** (re-read in November 2026; its pages describe the 3.7 pre-release, while the stable
+release was 3.6.1), which also says Sumatra treats anything it doesn't recognise as an option as a file name.
+**It is, however, still in Sumatra's source code:** `src/Flags.cpp` on GitHub master has `Plugin` in its flag
+table and a branch commented `-plugin [<URL>] <parent HWND>` ("become the parent of a frameless SumatraPDF …
+for embedding it into a browser plugin"). That is an excerpt returned by a search — I could not open the whole
+file, and its date isn't certain. An earlier version of this README treated the omission as a sign the option
+might be gone; the source shows it is only undocumented, so that was overstated.
 
-- Other Total Commander plugins that embed Sumatra this way report trouble with newer versions. sLister has
-  an open issue ([sumatrapdf #3798](https://github.com/sumatrapdfreader/sumatrapdf/issues/3798)) in which
-  Sumatra 3.5 and later stops Total Commander's keyboard navigation working in Quick View, and the author
-  of TCSumatraPDF wrote in 2023 that he "had to completely rewrite the plugin" to run Sumatra as a
+What is publicly known about embedding Sumatra in Total Commander:
+
+- **The one reported defect is keyboard focus in Quick View.** sLister has an open issue
+  ([sumatrapdf #3798](https://github.com/sumatrapdfreader/sumatrapdf/issues/3798)): with Sumatra 3.5 and
+  later, showing a document in Quick View moves the keyboard focus out of Total Commander's file panel into
+  the embedded Sumatra, so the cursor keys, Tab and Ctrl+Q stop reaching Total Commander until you switch
+  windows and back. Sumatra 3.4.6 and earlier don't do it. The thread shows embedding itself still working.
+- The author of TCSumatraPDF wrote in 2023 that he "had to completely rewrite the plugin" to run Sumatra as a
   separate program instead of using its embedding capabilities.
-- Whether embedding still works in *your* Sumatra build can only be found out by trying it. **This plugin
-  has been tested against a stand-in for SumatraPDF only — never against a real SumatraPDF or Total
-  Commander.** Please test with your actual versions before relying on it.
+- **This plugin has been tested against a stand-in for SumatraPDF only — never against a real SumatraPDF or
+  Total Commander.** Please test with your actual versions before relying on it.
 
-If embedding doesn't work, the plugin says so instead of showing a blank pane (all verified against the
-stand-in):
+**What the plugin does about the focus problem.** It never takes focus after embedding (it only passes focus
+on when Total Commander asks for it), so the grab comes from Sumatra. With `KeepFocusInQuickView=1` (the
+default) it compensates: it remembers which window had keyboard focus just before launching Sumatra, and for
+the next ~600 ms, if focus has moved into the pane *and Total Commander did not ask for that* (Tab into Quick
+View is respected), it gives focus back. It acts only when the pane sits in Total Commander's *main* window
+(Quick View); an F3 Lister window, which should keep Sumatra focused, is left alone. Verified against a
+stand-in that grabs focus the way the issue describes, with a control showing the stand-in really does keep
+focus when the guard is off. Whether it cures the real symptom is **untested**; set `KeepFocusInQuickView=0`
+to switch it off.
+
+If embedding doesn't work, the plugin says so instead of showing a blank pane (verified against the stand-in):
 
 - Sumatra **exits at once** (it doesn't honour `-plugin`, or it handed the file to an already-running
   window): noticed immediately rather than after the timeout; the pane says "SumatraPDF exited (code N)…"
@@ -42,17 +58,19 @@ stand-in):
   minimum version and the installed version.
 - With `FallbackToShellOpen=1` the file is also opened in its default application.
 
-What a Sumatra that ignores `-plugin` would probably look like — an inference from the documentation, not
+What a Sumatra that ignored `-plugin` would probably look like — an inference from the documentation, not
 something observed: it would treat `-plugin` and the window number as file names and open the real file in
 an ordinary SumatraPDF window, which the plugin then closes after the timeout, so you might see a normal
 Sumatra window flash on screen before the "did not appear in time" message.
 
-Also reported for cross-process embedding, and not handled here: while the embedded Sumatra has keyboard
-focus, keys that Total Commander's Lister uses itself (Esc, N/P for next/previous file, the 1–8 mode keys)
-go to Sumatra, not to Total Commander; TCSumatraPDF's notes list N and P as keys both programs want.
-Sumatra also documents that page/view/zoom/destination commands go to an already-running SumatraPDF when the
-document is open there (its `ReuseInstance` setting); whether `-plugin` launches are exempt is unknown, so a
-file that is open in a normal Sumatra window may show the "exited" pane.
+Also reported, and **not** handled here: while the embedded Sumatra has keyboard focus, keys that Total
+Commander's Lister uses itself (Esc, N/P for next/previous file, the 1–8 mode keys) go to Sumatra, not to
+Total Commander. The WLX SDK says Lister "will subclass your window to catch some hotkeys like 'n' or 'p'",
+which only helps for keys delivered to the plugin's own window, not to a child owned by another process;
+TCSumatraPDF's notes list N and P as keys both programs want. Sumatra also documents that
+page/view/zoom/destination commands go to an already-running SumatraPDF when the document is open there (its
+`ReuseInstance` setting); whether `-plugin` launches are exempt is unknown, so a file that is open in a normal
+Sumatra window may show the "exited" pane.
 
 Options if embedding fails with your Sumatra: point `SumatraPath=` at an older build (the issue thread says
 older versions still work), use one of the other plugins, or consider a variant that runs Sumatra as a
@@ -116,7 +134,8 @@ command-line reference) and, where possible, by actually running the code:
 - **Printing**: if the file is open in a live pane, Sumatra's own Ctrl+P dialog is
   used. Otherwise `InteractivePrintFallback=1` (default) shows Sumatra's print dialog
   and returns immediately; `0` prints silently and waits (for scripted use).
-- **Auto night mode** (`AutoNightMode=1`) follows Total Commander's Lister theme.
+- **Auto night mode** (`AutoNightMode=1`) follows Total Commander's Lister theme: a pane starts in the theme
+  Total Commander is in when it opens, and switches when the theme changes.
 - **Quick View Panel** (Ctrl+Q) focus notification (`ITM_FOCUS`).
 - **Crash detection**: if the embedded Sumatra process dies, the pane says so (and,
   with `FallbackToShellOpen=1`, opens the file in its default app) instead of staying
@@ -129,6 +148,11 @@ command-line reference) and, where possible, by actually running the code:
   launches of Sumatra never touch your own SumatraPDF settings, recent files or window state.
 - **Silent printing reports failure properly**: Sumatra's documented exit codes (2–6) decide the result,
   instead of "Sumatra exited, so it must have worked".
+- **Quick View focus guard** (`KeepFocusInQuickView=`): gives the file panel its keyboard focus back if the
+  embedded Sumatra grabs it, which is reported for Sumatra 3.5+ (see *Compatibility*).
+- **Debug log and diagnostic snapshot never contain a document password, search text or inverse-search
+  command**: those values are replaced by `"***"` before anything is logged (the real launch still receives
+  them).
 - **"Opening in SumatraPDF…" indicator** during the (sometimes multi-second) embed
   wait, painted synchronously before the UI thread blocks; dark-aware.
 - **Sumatra version detection**: reads `SumatraPDF.exe`'s version resource and logs a
@@ -158,7 +182,7 @@ What was actually done, and what was not.
 helpers), four standard Win32 `(HBRUSH)(COLOR_WINDOW+1)`/`(WNDPROC)` int-to-pointer
 idioms, `LogF`'s deliberate C-variadic, and the `_UNICODE` macro Windows requires.
 
-**Unit-level (267 assertions)** on code extracted *verbatim* from the shipped source
+**Unit-level (285 assertions)** on code extracted *verbatim* from the shipped source
 and run under Wine: the hotkey parser (15 valid forms, 20 rejected forms), URL
 decoding edge cases, the deep-link parser (including a real file with a literal `#`
 in its name), command-line quoting round-tripped through the real
@@ -167,9 +191,12 @@ editor commands with their own inner quotes), the forward-search argument shape,
 the `EnabledExtensions` and `ExtraExtensions` parsers (including attempts to smuggle
 detect-string syntax through an extension entry), the default-claim policy, the Sumatra
 version comparison and per-file-type minimum-version table, the `-bg-color` / `-view` normalisation,
-the print exit-code table, and settings-folder resolution (including `%ENVIRONMENT%` variables).
+the print exit-code table, and settings-folder resolution (including `%ENVIRONMENT%` variables). On top of
+those fixed cases, **randomized property tests** with a fixed seed (about 290,000 random inputs): argument
+quoting round-trips through the real `CommandLineToArgvW`, deep-link/URL decoding, extension lists, hotkeys,
+the normalisers, settings-folder resolution, and the log redaction never leaking a secret whatever its quoting.
 
-**End-to-end (712 checks, 30 scenarios)** by loading the real built plugin DLL under
+**End-to-end (908 checks, 38 scenarios)** by loading the real built plugin DLL under
 Wine on a virtual display, against a fake `SumatraPDF.exe` that mimics `-plugin`
 embedding (it creates a cross-process child window of the given HWND and records its
 exact argv): embedding and window ownership, resize following, `ITM_FOCUS`
@@ -196,6 +223,17 @@ two panes at once (a crash in one leaves the other alone), clipboard restoration
 a stress run (a background thread making ~375,000 thumbnail calls while the UI thread switches files with
 copy and search: no deadlock, no orphaned processes).
 
+Added after that, several of them found real bugs: the **hotkey actions** themselves (pop-out starts a
+standalone Sumatra that keeps the deep link; the diagnostic hotkey puts the snapshot on the clipboard), **the
+privacy guarantee** (a test that failed on the earlier code: the log and the snapshot leaked a password, search
+text and editor command), **dark mode** (a pane opened while Total Commander is dark starts dark; theme switches
+relaunch Sumatra; the "native dark mode" capability flag alone does not count as dark; per-extension night
+settings are recomputed per file), the **Quick View focus guard** (with a control showing the stand-in really does
+keep focus when the guard is off, and that an F3 Lister window and a focus request from Total Commander itself are
+left alone), and **keystroke forwarding** — the exact key sequences that Find, Find-next, Copy, Select all, Home/End,
+a backwards search and Print deliver into the embedded window, which is also the first test of the plugin
+taking focus across processes.
+
 **Builds:** real CMake builds with MinGW-w64 for both architectures; the produced
 DLLs import only Windows system DLLs (no MinGW runtime), and all 15 functions are exported.
 
@@ -206,7 +244,9 @@ Wine + Xvfb, which has no window manager — e.g. forwarded keystrokes for find/
 reach the fake but their effect inside real Sumatra is untested); and an **MSVC** build
 of this version (none was available; the `/MT` runtime setting in `CMakeLists.txt` is
 standard CMake but unexercised here). Also untested: that a real SumatraPDF opens the extra types in `-plugin` mode (Sumatra's documentation
-says it can open them; this was not run against it) — notably CAJ, whose first use prompts for a converter download.
+says it can open them; this was not run against it) — notably CAJ, whose first use prompts for a converter download. The Quick View focus guard and the dark-mode switching are likewise verified against the stand-in only, and
+that the forwarded key sequences actually do what is intended *inside a real Sumatra* (Ctrl+F opening its find bar, and so on) is
+Sumatra's behaviour and was not tested.
 
 **Bugs found by this process, beyond the API errors above:** command-line quoting
 that could be broken out of by a crafted value (now verified safe); the diagnostic
@@ -234,6 +274,16 @@ timeout; `RestrictMode`'s description understated that it also disables printing
 `ExtraArgs` example (`-esc-to-exit`) would make Esc kill the embedded Sumatra; the source claimed the Sumatra
 process is reused across next-file navigation (only the pane is); and the download address in the error pane
 and the guide was replaced with the one Sumatra's own site links to (a user reported the old one failing).
+
+A further round found more by *running* things that had only been read: the diagnostic snapshot and the debug
+log contained any deep-link password, search text and inverse-search command (the launch line was logged in
+full, and the snapshot appends the log tail) — an earlier version of this README claimed they never do, which
+was false, and a test that fails on the old code now covers it; `AutoNightMode` ignored the dark-mode flag in the
+flags Total Commander passes at load, so with Total Commander permanently in dark mode every preview opened
+light, and it also treated the "Windows supports native dark mode" capability flag as if it meant dark; a source
+comment named a `ShowFlags` value that does not exist; and a settings folder given as a lone `/` resolved to a
+nonsense path (found by a randomized test). I had also overstated that `-plugin` might be gone: Sumatra's
+source still has it, and the reported problem is Quick View focus (see *Compatibility*).
 
 ## How it works
 

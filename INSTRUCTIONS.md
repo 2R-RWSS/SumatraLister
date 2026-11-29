@@ -21,9 +21,11 @@ detail in `SumatraLister.ini`.
 - **The plugin file.** No prebuilt binary is included — build it first (section 2).
 
 > **Compatibility:** the plugin shows Sumatra inside Total Commander using Sumatra's `-plugin`
-> command-line mode. Sumatra's current documentation no longer lists that option, and other plugins that
-> embed Sumatra this way report problems with newer versions (Sumatra 3.5 and later in particular). **Test
-> with the Sumatra version you actually use.** If the preview pane says SumatraPDF "exited" or "did not
+> command-line mode. Sumatra's user-facing documentation doesn't list that option (its source still
+> handles it), and the problem reported by other plugins that embed Sumatra this way is that Sumatra 3.5
+> and later takes keyboard focus from Total Commander's file panel in Quick View — see
+> `KeepFocusInQuickView=` below. The plugin hasn't been tested with a real Total Commander or Sumatra, so
+> **test with the versions you actually use.** If the preview pane says SumatraPDF "exited" or "did not
 > appear in this pane", see section 9 and `README.md` ("Compatibility").
 
 ## 2. Build the plugin (once)
@@ -90,6 +92,7 @@ missing keys use the defaults. Some useful recipes (all under `[Settings]` unles
 | Different defaults for comics | add a section: `[CBZ]` then `DefaultView=continuous single page` and `DefaultZoom=fit width` (same for `[CBR]` etc.) |
 | Handle only some formats | `EnabledExtensions=PDF,EPUB` (see the note below) |
 | Also open Markdown (rendered), CAJ, RTF… | `ExtraExtensions=MD,CAJ` — the INI lists what is available and why these aren't on by default |
+| Stop Quick View losing keyboard focus to the preview | on by default (`KeepFocusInQuickView=1`); set `0` to switch it off |
 | Keep the plugin's Sumatra away from my own Sumatra settings | `SettingsDir=%LOCALAPPDATA%\SumatraLister` — the embedded Sumatra gets its own settings file; copy your `SumatraPDF-settings.txt` in to carry preferences over |
 | Give a slow machine more time to embed | `EmbedTimeoutMs=10000` (allowed range 500–30000) |
 | Open the file externally if embedding fails | `FallbackToShellOpen=1` |
@@ -172,11 +175,13 @@ open `SumatraLister.log` in the plugin's folder (it restarts itself at about 2 M
   `ExtraExtensions=`, isn't excluded by `EnabledExtensions=`, and that Total Commander's stored detect string
   includes it (section 5: re-add the plugin or edit the detect string). `DebugLog=1` logs any invalid
   `ExtraExtensions` entry. For CAJ files, open one once in Sumatra itself first to accept its converter download.
-- **Esc, N or P don't act on Total Commander, or its keys stop working after clicking into the preview
-  (Quick View)** — reported for other Sumatra-embedding plugins (Sumatra 3.5 and later): while the embedded
-  Sumatra has keyboard focus, keys go to it rather than to Total Commander's Lister. This plugin doesn't forward
-  them and hasn't been tested with a real Total Commander, so please report what you see (with a diagnostic
-  snapshot).
+- **In Quick View the cursor keys, Tab or Ctrl+Q stop working once a preview opens** — reported for Sumatra 3.5
+  and later, which takes keyboard focus from Total Commander's file panel. The plugin hands focus back by default
+  (`KeepFocusInQuickView=1`); it hasn't been tested with a real Total Commander, so if it doesn't help, tell me the
+  Sumatra version and send a diagnostic snapshot, and set it to `0` if it causes trouble.
+- **Esc, N or P don't act on Total Commander while the preview has focus** — keys typed into the embedded Sumatra go
+  to Sumatra, not to Total Commander's Lister, and the plugin can't forward them (reported for other Sumatra-embedding
+  plugins too). Click the file list, or use Lister's menu.
 - **Another viewer still opens these files** — check the plugin order and detect string (section 3);
   another plugin may be matching first.
 - **A hotkey does nothing** — another program probably owns that combination. With `DebugLog=1` look for
@@ -191,7 +196,8 @@ open `SumatraLister.log` in the plugin's folder (it restarts itself at about 2 M
 **Reporting a problem:** set `EnableDiagnosticHotkey=1` and `DebugLog=1`, restart, reproduce the problem,
 and with a Lister pane open press the diagnostic hotkey (default `Ctrl+Alt+D`). A message confirms the
 copy; paste the result into your report. It contains the plugin and Sumatra versions, the detected path, your
-effective settings and the recent log, and never a deep link's password or search text.
+effective settings and the recent log, and never a deep link's password, search text or an inverse-search
+command (they are replaced by `"***"`, in the debug log as well).
 
 ## 10. Updating and uninstalling
 

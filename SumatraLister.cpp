@@ -124,10 +124,13 @@
 //  -exit-when-done, -silent, -print-settings -- except ONE was checked against
 //  Sumatra's own official command-line reference (last re-checked November
 //  2026) rather than assumed from memory. The exception is -plugin, the
-//  embedding mechanism this whole plugin is built on: the current reference
-//  does not list it at all (and says unrecognised options are treated as file
-//  names), and other Sumatra-embedding Total Commander plugins report
-//  problems with it since Sumatra 3.5; see README.md, "Compatibility".
+//  embedding mechanism this whole plugin is built on: the user-facing
+//  reference does not list it (and says unrecognised options are treated as
+//  file names), but Sumatra's source (src/Flags.cpp on GitHub master) still
+//  parses "-plugin [<URL>] <parent HWND>". The problem other Sumatra-embedding
+//  Total Commander plugins report since Sumatra 3.5 is that the embedded
+//  window takes keyboard focus from the file panel in Quick View;
+//  KeepFocusInQuickView= compensates. See README.md, "Compatibility".
 //  Other findings from that re-check: -bg-color is documented as deprecated
 //  and as only setting a value in the settings file; -invert-colors (older
 //  alias -invertcolors, used here for compatibility) is also listed among
@@ -202,9 +205,11 @@
 #define LC_SELECTALL  3  // select the whole contents
 #define LC_SETPERCENT 4  // scroll to a new position in the document, as a percent (Parameter = 0-100)
 
-// LC_NEWPARAMS flags (the Parameter passed alongside LC_NEWPARAMS).
-// This plugin only acts on LCP_DARKMODE/LCP_DARKMODENATIVE (for
-// AutoNightMode); the others describe TC's own built-in text/hex/image
+// LCP_* flags: the Parameter of LC_NEWPARAMS, and the same bits in ListLoad's
+// ShowFlags. This plugin only acts on LCP_DARKMODE (for AutoNightMode).
+// LCP_DARKMODENATIVE is NOT a theme state: the SDK defines it as "Windows 10/11
+// supports dark mode natively, e.g. for scroll bars" -- a capability hint -- so
+// it must never turn on inverted colours. The others describe TC's own built-in text/hex/image
 // viewer options, which don't apply to an embedded SumatraPDF view, and
 // per the SDK docs "you may ignore these parameters if they don't apply
 // to your document type." Defined here for completeness/documentation,
@@ -217,8 +222,8 @@
 #define LCP_FORCESHOW      16
 #define LCP_FITLARGERONLY  32
 #define LCP_CENTER         64
-#define LCP_DARKMODE       128  // added in WLX SDK 2.12 / TC 10.0 (2022)
-#define LCP_DARKMODENATIVE 256  // added in WLX SDK 2.12 / TC 10.0 (2022)
+#define LCP_DARKMODE       128  // "Total Commander is in dark mode"; added in WLX SDK 2.12 / TC 10.0 (2022)
+#define LCP_DARKMODENATIVE 256  // "Windows supports dark mode natively (e.g. scroll bars)": a capability, NOT "TC is dark"
 
 // ListSearchText / ListSearchTextW SearchParameter flags.
 #define LCS_FINDFIRST  1  // fresh search from the top; unset means "find next" from current position
@@ -344,6 +349,8 @@ static const wchar_t* const kSupportedExtensions[] = {
 //  InteractivePrintFallback=1                        ; see README/ini for the full explanation
 //  ThumbnailsEnabled=1                               ; 1 = supply file-list thumbnails via Shell API
 //  EmbedTimeoutMs=4000                               ; how long to wait for Sumatra to embed before giving up
+//  KeepFocusInQuickView=1                            ; 1 = in Quick View, give the file panel its keyboard focus back
+//                                                     ;     if the embedded Sumatra grabs it (reported for Sumatra 3.5+)
 //  FallbackToShellOpen=0                             ; 1 = open the file with its default Windows app if
 //                                                     ;     Sumatra can't be found/embedded, instead of just
 //                                                     ;     showing an error message in the Lister pane
@@ -394,6 +401,7 @@ struct PluginConfig {
     bool         thumbnailsEnabled       = true;
     DWORD        embedTimeoutMs          = 4000;
     bool         fallbackShellOpen       = false;
+    bool         keepFocusInQuickView    = true;  // give the file panel its focus back if the embedded Sumatra grabs it (Quick View only)
     bool         enablePopOut            = false;
     std::wstring popOutHotkeyStr         = L"Ctrl+Alt+O";
     bool         enableDiagnosticHotkey  = false;
@@ -609,6 +617,7 @@ static void LoadConfigImpl()
     g_config.autoNightMode     = GetPrivateProfileIntW(L"Settings", L"AutoNightMode", 0, ini.c_str()) != 0;
     g_config.thumbnailsEnabled = GetPrivateProfileIntW(L"Settings", L"ThumbnailsEnabled", 1, ini.c_str()) != 0;
     g_config.fallbackShellOpen = GetPrivateProfileIntW(L"Settings", L"FallbackToShellOpen", 0, ini.c_str()) != 0;
+    g_config.keepFocusInQuickView = GetPrivateProfileIntW(L"Settings", L"KeepFocusInQuickView", 1, ini.c_str()) != 0;
     g_config.enablePopOut      = GetPrivateProfileIntW(L"Settings", L"EnablePopOut", 0, ini.c_str()) != 0;
     g_config.enableDiagnosticHotkey = GetPrivateProfileIntW(L"Settings", L"EnableDiagnosticHotkey", 0, ini.c_str()) != 0;
     g_config.debugLog          = GetPrivateProfileIntW(L"Settings", L"DebugLog", 0, ini.c_str()) != 0;
@@ -796,6 +805,9 @@ struct ListerInstance {
     HANDLE             processWaitHandle = nullptr; // RegisterWaitForSingleObject handle; see ProcessExitCallback
     int                lastFailState = 0;       // ERRSTATE_* explaining why the last LaunchSumatraEmbedded failed
     DWORD              lastExitCode  = 0;       // exit code of Sumatra when lastFailState == ERRSTATE_EXITED
+    HWND               prevFocus     = nullptr; // who had keyboard focus (in TC's UI thread) just before Sumatra was launched
+    bool               tcRequestedFocus = false;// Total Commander itself focused this pane (e.g. Tab into Quick View) -- never undo that
+    int                focusGuardTicksLeft = 0; // remaining checks of the Quick View focus guard
     std::mutex         opLock;                 // serializes launch/relaunch/close for *this* instance,
                                                 // held independently of g_mutex (which only protects the
                                                 // map itself) so a slow relaunch on one Lister window never
@@ -1427,9 +1439,67 @@ static void UnregisterCrashDetection(ListerInstance* inst);
 static bool CopyDiagnosticSnapshotToClipboard(const ListerInstance* inst);
 static void ShowDiagnosticSnapshot(HWND parentForBox, bool clipboardOk);
 
+// ---------------------------------------------------------------------------
+//  Quick View focus guard
+// ---------------------------------------------------------------------------
+// Reported for plugins that embed Sumatra 3.5 and later (sumatrapdf issue #3798, against sLister): when Total Commander's
+// Quick View shows a document, the embedded Sumatra takes keyboard focus from the file panel, so the cursor keys, Tab and
+// Ctrl+Q stop reaching Total Commander until the user switches windows and back. (Sumatra 3.4.6 and earlier don't do it.)
+// This plugin never takes focus after embedding -- it only forwards focus when Total Commander asks (WM_SETFOCUS) -- so
+// the grab comes from Sumatra. The guard compensates: it remembers who had focus before the launch, and for a short
+// while afterwards, if focus has moved INTO the pane and Total Commander did not ask for that, it gives it back.
+// Scope: only when the pane sits inside Total Commander's MAIN window (Quick View); a Lister (F3) window is its own
+// top-level window and should keep Sumatra focused so the keyboard works at once.
+#define FOCUS_GUARD_TIMER       0x5F01
+#define FOCUS_GUARD_INTERVAL_MS 60
+#define FOCUS_GUARD_TICKS       10
+
+static bool IsTotalCommanderMainWindow(HWND h)
+{
+    HWND root = GetAncestor(h, GA_ROOT);
+    wchar_t cls[64] = {0};
+    if (!root || GetClassNameW(root, cls, static_cast<int>(_countof(cls))) == 0)
+        return false;
+    return wcscmp(cls, L"TTOTAL_CMD") == 0; // Total Commander's main window class
+}
+
+static void StartFocusGuard(ListerInstance* inst)
+{
+    if (!g_config.keepFocusInQuickView)
+        return;
+    HWND prev = inst->prevFocus;
+    if (!prev || !IsWindow(prev) || prev == inst->hostWnd || IsChild(inst->hostWnd, prev))
+        return; // nothing outside this pane to give focus back to
+    if (!IsTotalCommanderMainWindow(inst->hostWnd))
+        return; // not Quick View
+    inst->tcRequestedFocus = false;
+    inst->focusGuardTicksLeft = FOCUS_GUARD_TICKS;
+    SetTimer(inst->hostWnd, FOCUS_GUARD_TIMER, FOCUS_GUARD_INTERVAL_MS, nullptr);
+}
+
+static void FocusGuardTick(HWND hwnd)
+{
+    ListerInstancePtr inst = FindInstance(hwnd);
+    if (!inst || inst->tcRequestedFocus || --inst->focusGuardTicksLeft <= 0)
+        KillTimer(hwnd, FOCUS_GUARD_TIMER);
+    if (!inst || inst->tcRequestedFocus)
+        return;
+    HWND focus = GetFocus();
+    if (focus && (focus == hwnd || IsChild(hwnd, focus)) && inst->prevFocus && IsWindow(inst->prevFocus)) {
+        LogF(L"Focus guard: SumatraPDF took keyboard focus from Total Commander's file panel; giving it back");
+        SetFocus(inst->prevFocus); // keep guarding until the ticks run out: Sumatra may grab it again a moment later
+    }
+}
+
 static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch (msg) {
+        case WM_TIMER:
+            if (wParam == FOCUS_GUARD_TIMER) {
+                FocusGuardTick(hwnd);
+                return 0;
+            }
+            break;
         case WM_SIZE: {
             ListerInstancePtr inst = FindInstance(hwnd);
             if (inst && inst->sumatraWnd && IsWindow(inst->sumatraWnd)) {
@@ -1441,6 +1511,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
         case WM_SETFOCUS: {
             ListerInstancePtr inst = FindInstance(hwnd);
             if (inst) {
+                inst->tcRequestedFocus = true; // Total Commander (or the user) asked for focus here: the focus guard stands down
                 if (inst->sumatraWnd && IsWindow(inst->sumatraWnd))
                     SetFocus(inst->sumatraWnd);
                 // Notify TC's Quick View Panel (Ctrl+Q) that this pane
@@ -1729,6 +1800,62 @@ static void AppendQuotedArg(std::wstring& cmd, const std::wstring& arg)
     cmd += L'"';
 }
 
+// Finds the end of one command-line token starting at s[i], using the quote and backslash rules the Microsoft
+// C runtime / CommandLineToArgvW apply (a run of backslashes before a quote is halved; an odd run makes the quote
+// literal), so a value such as "a \"quoted\" word" is ONE token.
+static size_t SkipCommandLineToken(const std::wstring& s, size_t i)
+{
+    bool inQuotes = false;
+    while (i < s.size()) {
+        const wchar_t c = s[i];
+        if (c == L'\\') {
+            size_t slashes = 0;
+            while (i < s.size() && s[i] == L'\\') { slashes++; i++; }
+            if (i < s.size() && s[i] == L'"') {
+                if (slashes % 2 == 0)
+                    inQuotes = !inQuotes; // 2n backslashes + quote: a real quote
+                i++;                      // 2n+1: a literal quote, no toggle
+            }
+            continue;
+        }
+        if (c == L'"') { inQuotes = !inQuotes; i++; continue; }
+        if (!inQuotes && (c == L' ' || c == L'\t')) break;
+        i++;
+    }
+    return i;
+}
+
+// A copy of a command line that is safe to write to the debug log: the VALUE following -pwd (a document password),
+// -search (search text) or -inverse-search (an editor command) is replaced by "***". What gets LAUNCHED is untouched;
+// only what is LOGGED is redacted, because the log is a plain file next to the plugin and the diagnostic snapshot --
+// which people paste into public bug reports -- includes its tail. Over-redacting (a flag name appearing where a value
+// belongs) is harmless; under-redacting is not.
+static std::wstring RedactForLog(const std::wstring& cmdLine)
+{
+    std::wstring out;
+    bool redactNext = false;
+    size_t i = 0;
+    while (i < cmdLine.size()) {
+        const size_t ws = i;
+        while (i < cmdLine.size() && (cmdLine[i] == L' ' || cmdLine[i] == L'\t'))
+            i++;
+        out.append(cmdLine, ws, i - ws);
+        if (i >= cmdLine.size())
+            break;
+        const size_t end = SkipCommandLineToken(cmdLine, i);
+        const std::wstring token = cmdLine.substr(i, end - i);
+        if (redactNext) {
+            out += L"\"***\"";
+            redactNext = false;
+        } else {
+            out += token;
+            redactNext = (token == L"-pwd" || token == L"-search" || token == L"-inverse-search");
+        }
+        i = end;
+    }
+    return out;
+}
+
 // Converts a pointer-sized handle (HWND, HINSTANCE, ...) to a long long, for
 // formatting with std::to_wstring: the decimal "-plugin <hwnd>" argument and
 // log messages. Deliberately NOT formatted via a printf-style "%lld"/"%I64d":
@@ -1817,7 +1944,11 @@ static std::wstring ResolveSettingsDir(const std::wstring& raw, const std::wstri
         }
     }
 
-    while (v.size() > 1 && (v.back() == L'\\' || v.back() == L'/') && !(v.size() == 3 && v[1] == L':'))
+    // Forward slashes are valid in Windows paths, but PathIsRelativeW only treats a BACKSLASH as "rooted"; normalise
+    // first so "/data/sl/" and "\\data\\sl\\" mean the same thing.
+    std::replace(v.begin(), v.end(), L'/', L'\\');
+
+    while (v.size() > 1 && v.back() == L'\\' && !(v.size() == 3 && v[1] == L':'))
         v.pop_back();
     if (v.empty())
         return std::wstring();
@@ -2009,7 +2140,7 @@ static void LaunchSumatraStandalone(const ListerInstance* inst)
     if (!filePathIncluded)
         AppendQuotedArg(cmdLine, filePath);
 
-    LogF(L"Pop-out: launching standalone Sumatra: %ls", cmdLine.c_str());
+    LogF(L"Pop-out: launching standalone Sumatra: %ls", RedactForLog(cmdLine).c_str());
 
     std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
     cmdBuf.push_back(L'\0');
@@ -2103,7 +2234,8 @@ static bool LaunchSumatraEmbedded(ListerInstance* inst)
     if (!filePathIncluded)
         AppendQuotedArg(cmdLine, filePath);
 
-    LogF(L"Launching: %ls", cmdLine.c_str());
+    LogF(L"Launching: %ls", RedactForLog(cmdLine).c_str());
+    inst->prevFocus = GetFocus(); // remembered for the Quick View focus guard (meaningful on Total Commander's UI thread)
 
     std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
     cmdBuf.push_back(L'\0');
@@ -2158,6 +2290,7 @@ static bool LaunchSumatraEmbedded(ListerInstance* inst)
     RegisterPopOutHotkey(inst);
     RegisterDiagnosticHotkey(inst);
     RegisterCrashDetection(inst);
+    StartFocusGuard(inst);
 
     RECT rc; GetClientRect(inst->hostWnd, &rc);
     MoveWindow(child, 0, 0, rc.right - rc.left, rc.bottom - rc.top, TRUE);
@@ -2696,7 +2829,7 @@ static int DoListPrint(const std::wstring& fileToPrint, const std::wstring& prin
 
     AppendQuotedArg(cmdLine, fileToPrint);
 
-    LogF(L"Printing (%ls mode): %ls", g_config.interactivePrintFallback ? L"interactive" : L"silent", cmdLine.c_str());
+    LogF(L"Printing (%ls mode): %ls", g_config.interactivePrintFallback ? L"interactive" : L"silent", RedactForLog(cmdLine).c_str());
 
     std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
     cmdBuf.push_back(L'\0');
@@ -2861,7 +2994,7 @@ __declspec(dllexport) void __stdcall ListGetDetectString(char* DetectString, int
 }
 
 // --- core loader, shared by ANSI and Unicode entry points ----------------
-static HWND DoListLoad(HWND ParentWin, const std::wstring& fileName)
+static HWND DoListLoad(HWND ParentWin, const std::wstring& fileName, int showFlags)
 {
     LoadConfig();
     EnsureHostClassRegistered();
@@ -2890,7 +3023,11 @@ static HWND DoListLoad(HWND ParentWin, const std::wstring& fileName)
     // interpreted later in LaunchSumatraEmbedded.
     std::wstring extCheckPath = fileName;
     ExtractDeepLinkParams(extCheckPath); // discards the parsed params; only the stripped path is needed here
-    inst->currentInvert = GetEffectiveStaticNightMode(extCheckPath); // AutoNightMode decides later via LC_NEWPARAMS
+    inst->currentInvert = GetEffectiveStaticNightMode(extCheckPath);
+    // AutoNightMode: start in whatever mode Total Commander is in RIGHT NOW. LC_NEWPARAMS only reports a *switch*
+    // to dark mode, so a pane opened while TC is already dark would otherwise open light and stay that way.
+    if (g_config.autoNightMode)
+        inst->currentInvert = (showFlags & LCP_DARKMODE) != 0;
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -2912,23 +3049,23 @@ static HWND DoListLoad(HWND ParentWin, const std::wstring& fileName)
 }
 
 // --- ListLoadW (Unicode, preferred by TC) ---------------------------------
-// ShowFlags (e.g. lcs_alt_open, set when the file was opened via Alt+F3 /
-// Ctrl+PgDn rather than F3) is accepted per the real signature but
-// intentionally unused: this plugin embeds Sumatra the same way regardless
-// of how the file was opened, so there's nothing to branch on.
-__declspec(dllexport) HWND __stdcall ListLoadW(HWND ParentWin, WCHAR* FileToLoad, int /*ShowFlags*/)
+// ShowFlags describes Lister's current display options (the LCP_* bits). The only one this plugin uses is
+// LCP_DARKMODE ("Total Commander is in dark mode"): with AutoNightMode on, the pane must START in the right theme,
+// because LC_NEWPARAMS only reports a *switch* to dark mode and would never reach a pane opened while Total
+// Commander is already dark. The rest describe TC's own text/image viewer and don't apply to an embedded document view.
+__declspec(dllexport) HWND __stdcall ListLoadW(HWND ParentWin, WCHAR* FileToLoad, int ShowFlags)
 {
-    return DoListLoad(ParentWin, FileToLoad ? FileToLoad : L"");
+    return DoListLoad(ParentWin, FileToLoad ? FileToLoad : L"", ShowFlags);
 }
 
 // --- ListLoad (ANSI fallback for older Total Commander builds) -----------
-__declspec(dllexport) HWND __stdcall ListLoad(HWND ParentWin, char* FileToLoad, int /*ShowFlags*/)
+__declspec(dllexport) HWND __stdcall ListLoad(HWND ParentWin, char* FileToLoad, int ShowFlags)
 {
-    return DoListLoad(ParentWin, AnsiToWide(FileToLoad));
+    return DoListLoad(ParentWin, AnsiToWide(FileToLoad), ShowFlags);
 }
 
 // --- ListLoadNextW / ListLoadNext: reuse same window for next/prev file --
-__declspec(dllexport) int __stdcall ListLoadNextW(HWND /*ParentWin*/, HWND ListWin, WCHAR* FileToLoad, int /*ShowFlags*/)
+__declspec(dllexport) int __stdcall ListLoadNextW(HWND /*ParentWin*/, HWND ListWin, WCHAR* FileToLoad, int ShowFlags)
 {
     LoadConfig();
 
@@ -2959,6 +3096,10 @@ __declspec(dllexport) int __stdcall ListLoadNextW(HWND /*ParentWin*/, HWND ListW
         std::wstring extCheckPath = inst->filePath;
         ExtractDeepLinkParams(extCheckPath);
         inst->currentInvert = GetEffectiveStaticNightMode(extCheckPath);
+    } else if ((ShowFlags & LCP_DARKMODE) != 0) {
+        // Resynchronise if Total Commander is dark but this pane missed (or never got) the notification. A MISSING flag is
+        // deliberately NOT read as "light" here: a switch back to light is only ever announced through LC_NEWPARAMS.
+        inst->currentInvert = true;
     }
 
     ShowLoadingIndicator(inst->hostWnd); // also restores HostWndProc if a previous attempt left the error pane up
@@ -3046,7 +3187,7 @@ __declspec(dllexport) int __stdcall ListSendCommand(HWND ListWin, int Command, i
             if (!g_config.autoNightMode)
                 return LISTPLUGIN_OK;
 
-            bool wantInvert = (Parameter & (LCP_DARKMODE | LCP_DARKMODENATIVE)) != 0;
+            bool wantInvert = (Parameter & LCP_DARKMODE) != 0; // LCP_DARKMODENATIVE only says the OS supports native dark UI parts
             if (wantInvert != inst->currentInvert) {
                 inst->currentInvert = wantInvert;
                 LogF(L"AutoNightMode: LC_NEWPARAMS dark-mode flag %ls -> invert=%d, relaunching",
