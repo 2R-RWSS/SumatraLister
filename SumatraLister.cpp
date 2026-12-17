@@ -403,9 +403,10 @@ struct PluginConfig {
     bool         fallbackShellOpen       = false;
     bool         keepFocusInQuickView    = true;  // give the file panel its focus back if the embedded Sumatra grabs it (Quick View only)
     bool         enablePopOut            = false;
-    std::wstring popOutHotkeyStr         = L"Ctrl+Alt+O";
+    std::wstring popOutHotkeyStr;            // empty until the INI is read (then defaults to Ctrl+Alt+O); empty here so that
+                                             // constructing g_config at load time allocates nothing and cannot throw
     bool         enableDiagnosticHotkey  = false;
-    std::wstring diagnosticHotkeyStr     = L"Ctrl+Alt+D";
+    std::wstring diagnosticHotkeyStr;        // likewise (defaults to Ctrl+Alt+D once the INI is read)
     bool         debugLog                = false;
     std::map<std::wstring, PerExtensionOverrides> perExtension; // key: uppercase extension, no dot
 };
@@ -1499,7 +1500,7 @@ static LRESULT CALLBACK HostWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 FocusGuardTick(hwnd);
                 return 0;
             }
-            break;
+            return DefWindowProcW(hwnd, msg, wParam, lParam); // not ours: every path of this function must return
         case WM_SIZE: {
             ListerInstancePtr inst = FindInstance(hwnd);
             if (inst && inst->sumatraWnd && IsWindow(inst->sumatraWnd)) {
@@ -1912,6 +1913,7 @@ static const wchar_t* DescribePrintExitCode(DWORD code)
 {
     switch (code) {
         case 0: return L"success";
+        case 1: return L"a general failure (the real SumatraPDF 3.4.6 exits with 1 for a missing printer and for printing blocked by RestrictMode=1; newer versions report the specific codes 2-6)";
         case 2: return L"couldn't open the file (not found or unsupported format)";
         case 3: return L"the document doesn't allow printing";
         case 4: return L"the printer (named, or default) doesn't exist";
@@ -2111,8 +2113,19 @@ static bool AppendDeepLinkArgs(std::wstring& cmdLine, const DeepLinkParams& dl, 
         AppendQuotedArg(cmdLine, dl.search);
     }
     if (!dl.pwd.empty()) {
-        AppendArg(cmdLine, L"-pwd");
-        AppendQuotedArg(cmdLine, dl.pwd);
+        // Verified against the REAL binaries of SumatraPDF 3.3.3 and 3.4.6: neither contains a -pwd option at all, and
+        // Sumatra treats an option it does not know as a FILE NAME. On those versions the password would be "opened" as a
+        // file (a stray failed tab / "file not found" message, with the password text in Sumatra's UI) while the document
+        // itself still asks for its password. Options are only ever added, so anything before 3.5 is taken to lack it. The
+        // version that introduced -pwd is NOT known to this plugin, so 3.5 and later -- and an unreadable version -- get the
+        // benefit of the doubt.
+        if (SumatraVersionAtLeast(3, 5)) {
+            AppendArg(cmdLine, L"-pwd");
+            AppendQuotedArg(cmdLine, dl.pwd);
+        } else {
+            LogF(L"Not passing pwd=: SumatraPDF %ls has no -pwd option (absent from the real 3.3.3 and 3.4.6 builds), so it would "
+                 L"take the password for a file name; Sumatra will ask for the password itself", FormatSumatraVersion().c_str());
+        }
     }
 
     return filePathAlreadyIncluded;
@@ -2693,9 +2706,9 @@ static std::wstring BuildDiagnosticSnapshot(const ListerInstance* inst)
     s += L"  FallbackToShellOpen: "; s += (g_config.fallbackShellOpen ? L"1" : L"0"); s += L"\r\n";
     s += L"  InteractivePrintFallback: "; s += (g_config.interactivePrintFallback ? L"1" : L"0"); s += L"\r\n";
     s += L"  EnablePopOut: "; s += (g_config.enablePopOut ? L"1" : L"0");
-    s += L" (" + g_config.popOutHotkeyStr + L")\r\n";
+    s += L" (" + (g_config.popOutHotkeyStr.empty() ? std::wstring(L"Ctrl+Alt+O") : g_config.popOutHotkeyStr) + L")\r\n";
     s += L"  EnableDiagnosticHotkey: "; s += (g_config.enableDiagnosticHotkey ? L"1" : L"0");
-    s += L" (" + g_config.diagnosticHotkeyStr + L")\r\n";
+    s += L" (" + (g_config.diagnosticHotkeyStr.empty() ? std::wstring(L"Ctrl+Alt+D") : g_config.diagnosticHotkeyStr) + L")\r\n";
     s += L"  Per-extension overrides configured: " + std::to_wstring(g_config.perExtension.size()) + L"\r\n";
     s += L"  DebugLog: "; s += (g_config.debugLog ? L"1" : L"0"); s += L"\r\n";
 

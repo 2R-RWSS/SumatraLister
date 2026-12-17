@@ -4,9 +4,9 @@ Step-by-step guide to installing, configuring and troubleshooting the plugin. Fo
 works, what was tested and what wasn't, see `README.md`. Every setting is documented in
 detail in `SumatraLister.ini`.
 
-> **Heads-up:** the plugin was tested against a stand-in for SumatraPDF, not against a real
-> Total Commander, so the menu names below follow Total Commander's usual layout and may differ
-> slightly in your version. `README.md` lists exactly what is and isn't verified.
+> **Heads-up:** the plugin was tested against a stand-in and against a real SumatraPDF 3.4.6 (under
+> Wine), but not against a real Total Commander, so the menu names below follow Total Commander's usual
+> layout and may differ slightly in your version. `README.md` lists exactly what is and isn't verified.
 
 ---
 
@@ -24,7 +24,7 @@ detail in `SumatraLister.ini`.
 > command-line mode. Sumatra's user-facing documentation doesn't list that option (its source still
 > handles it), and the problem reported by other plugins that embed Sumatra this way is that Sumatra 3.5
 > and later takes keyboard focus from Total Commander's file panel in Quick View — see
-> `KeepFocusInQuickView=` below. The plugin hasn't been tested with a real Total Commander or Sumatra, so
+> `KeepFocusInQuickView=` below. The plugin has been tested with a real SumatraPDF 3.4.6 (under Wine) but not with Total Commander or Sumatra 3.5 and later, so
 > **test with the versions you actually use.** If the preview pane says SumatraPDF "exited" or "did not
 > appear in this pane", see section 9 and `README.md` ("Compatibility").
 
@@ -145,7 +145,10 @@ A path handed to the plugin may carry parameters after `#`, combined with `&`:
 `…#pwd=secret`. They only matter when *another tool* (a script, another plugin, a custom command) passes
 such a path to the plugin; an ordinary F3 on a file never has one, and no built-in
 Total Commander way to type one has been verified. Two cautions: `pwd=` places the password on Sumatra's command line,
-where other programs of the same user can read it; and `search=` needs Sumatra 3.4+.
+where other programs of the same user can read it; `search=` needs Sumatra 3.4+; and `pwd=` needs a Sumatra
+that has a `-pwd` option — **the real 3.3.3 and 3.4.6 builds don't**, so the plugin leaves the password out for versions
+before 3.5 (it would be taken for a file name) and Sumatra simply asks for it. Which later version introduced it is not
+known to the plugin, and the working case on a newer Sumatra is untested.
 
 ## 9. Troubleshooting
 
@@ -171,13 +174,16 @@ open `SumatraLister.log` in the plugin's folder (it restarts itself at about 2 M
   <https://www.sumatrapdfreader.org/prerelease>.
 - **"SumatraPDF closed unexpectedly while viewing this file."** — usually a damaged file. Try it in
   Sumatra directly; re-open it to retry.
+- **A password-protected PDF asks for its password even though the link had `#pwd=`** — SumatraPDF 3.4.6 and earlier have no
+  `-pwd` option, so the plugin doesn't pass it (see section 8); type the password into Sumatra's prompt as usual. With
+  `DebugLog=1` the log says "Not passing pwd=…".
 - **A file type isn't opened by the plugin** — check that its extension is in the default list or in
   `ExtraExtensions=`, isn't excluded by `EnabledExtensions=`, and that Total Commander's stored detect string
   includes it (section 5: re-add the plugin or edit the detect string). `DebugLog=1` logs any invalid
   `ExtraExtensions` entry. For CAJ files, open one once in Sumatra itself first to accept its converter download.
 - **In Quick View the cursor keys, Tab or Ctrl+Q stop working once a preview opens** — reported for Sumatra 3.5
   and later, which takes keyboard focus from Total Commander's file panel. The plugin hands focus back by default
-  (`KeepFocusInQuickView=1`); it hasn't been tested with a real Total Commander, so if it doesn't help, tell me the
+  (`KeepFocusInQuickView=1`); it works against a real Sumatra 3.4.6 under Wine but hasn't been tested with Total Commander itself, so if it doesn't help, tell me the
   Sumatra version and send a diagnostic snapshot, and set it to `0` if it causes trouble.
 - **Esc, N or P don't act on Total Commander while the preview has focus** — keys typed into the embedded Sumatra go
   to Sumatra, not to Total Commander's Lister, and the plugin can't forward them (reported for other Sumatra-embedding
